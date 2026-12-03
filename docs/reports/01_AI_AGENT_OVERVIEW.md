@@ -1,6 +1,6 @@
 # 01. Tổng quan AI agent trong Mini Marketplace
 
-> Báo cáo tổng quan, viết ngày 2026-11-18, dựa trên code và các tài liệu `docs/ai/`, `docs/decisions/01_ADR_LOG.md` (ADR-42 đến ADR-50), `docs/design/05_SECURITY.md`. Mỗi khẳng định về hiện trạng đều kèm nhãn mức bằng chứng:
+> Báo cáo tổng quan, viết ngày 2026-11-18, cập nhật 2026-11-21 (kết quả đo mô hình) và 2026-12-03 (RCA kết luận tạm, mô hình giả cho thử tải, đo tải và chèn lỗi), dựa trên code và các tài liệu `docs/ai/`, `docs/decisions/01_ADR_LOG.md` (ADR-42 đến ADR-50), `docs/design/05_SECURITY.md`. Mỗi khẳng định về hiện trạng đều kèm nhãn mức bằng chứng:
 > **[test]** có test tự động (mô hình/gateway giả); **[đo live]** đã chạy với mô hình thật; **[đọc code]** thấy trong code, chưa có test hay lần chạy chứng minh; **[chưa kiểm]** chưa có bằng chứng.
 > Chi tiết kỹ thuật nằm ở `docs/ai/`; file này chỉ để nhìn tổng thể.
 
@@ -22,7 +22,7 @@
 
 ## 1. Giới thiệu ngắn
 
-**Mini Marketplace** là sàn thương mại điện tử nhỏ theo mô hình microservices hướng sự kiện: người mua duyệt hàng, đặt đơn, thanh toán (mô phỏng); người bán quản lý cửa hàng, đơn, tồn kho; admin giám sát cả sàn; operator vận hành hệ thống. Backend viết bằng Go (gateway gin + 7 service gRPC), frontend Next.js, dữ liệu Postgres/Redis/Kafka/ClickHouse, chạy trên Docker Swarm.
+**Mini Marketplace** là sàn thương mại điện tử nhỏ theo mô hình microservices hướng sự kiện: người mua duyệt hàng, đặt đơn, thanh toán (mô phỏng); người bán quản lý cửa hàng, đơn, tồn kho; admin giám sát cả sàn; operator vận hành hệ thống. Backend viết bằng Go (gateway gin + 6 service gRPC và ops-service chạy HTTP), frontend Next.js, dữ liệu Postgres/Redis/Kafka/ClickHouse, chạy trên Docker Swarm.
 
 **Ứng dụng AI agent** ở hai chỗ:
 
@@ -285,7 +285,7 @@ sequenceDiagram
 
 Không persona nào có công cụ cho `/auth/*` (đổi mật khẩu, refresh), `/users/*`, địa chỉ giao hàng, `/payments/:id` (của người dùng), hay bất kỳ route ghi nào.
 
-Agent **không tự viết truy vấn**: `ops_metrics_query` chỉ nhận `name` thuộc danh mục cố định (không có PromQL/LogQL tự do). Các công cụ danh sách lọc và sắp xếp ở phía SERVER ("top 5", "tháng này", "trên 1 triệu" là một lần gọi), tham số không hợp lệ trả 400 chứ không bị bỏ qua im lặng.
+Agent **không tự viết truy vấn**: `ops_metrics_query` chỉ nhận `name` thuộc danh mục cố định (không có PromQL/LogQL tự do). Các công cụ danh sách lọc và sắp xếp ở phía SERVER ("top 5", "tháng này", "trên 1 triệu" là một lần gọi), tham số không hợp lệ trả 400 chứ không bị bỏ qua im lặng. Từ 2026-11-23, lý do lỗi 400/422 của gateway (vd danh sách giá trị hợp lệ) được đưa cho mô hình để tự sửa tham số, nhưng CHỈ với persona không ẩn nội bộ (admin, operator, rca); buyer/seller luôn chỉ thấy "tham số không hợp lệ (HTTP 400)" [test] (`tools/gateway.py`, `docs/ai/11_RCA_BUILD_LOG.md` §16.44b).
 
 **Hành động chỉ được ĐỀ XUẤT (không bao giờ tự thực thi):**
 
@@ -517,6 +517,8 @@ flowchart TD
   V2 -- có --> R
 ```
 
+**Kết luận tạm khi RCA phải chuyển cho người (2026-11-23, [test], chưa chạy lại với mô hình thật).** Trước đây, khi hết ngân sách mà giả thuyết hàng đầu vẫn dưới ngưỡng `confident_at` (0,6), nháp chỉ ghi `escalate_to_human` với câu "không có hành động nào trong sổ khớp", không nêu giả thuyết, bằng chứng hay lý do dừng (sự cố ReconcileDrift #125: 3 vòng, 24 truy vấn, 15 lượt mô hình, giả thuyết hàng đầu 45%). Nay nhánh `escalate_to_human` ở sơ đồ trên đi qua `rca/conclusion.py` (không gọi mô hình): `rationale` có giả thuyết hàng đầu và độ tin cậy, bằng chứng đã dẫn, điểm chưa khớp, giả thuyết khác, lý do dừng (`stop_reason` trong state: `model_calls`, `queries`, `seconds` hoặc `rounds`) và gợi ý để người kiểm tra; báo cáo dự phòng khi không có LLM cũng kèm kết luận tạm. Ngân sách truy vấn nay chỉ tính lần gọi thành công; lần lỗi vẫn bị chặn bởi `max_tool_errors` (3 lần liên tiếp) và trần cứng của ctx. Kiểm bằng `tests/test_rca_conclusion.py` (5 test), toàn bộ 351 test đạt. Chưa làm: role `rca` không có bản giả nên chưa chạy lại phiên #125 (cần mô hình thật, phải được duyệt riêng).
+
 ### 6.3 Nháp, đề xuất, duyệt: ai làm gì, lưu ở đâu
 
 ```mermaid
@@ -625,15 +627,15 @@ flowchart LR
 
 | Nhóm | Quy tắc | Ở đâu | Mức |
 |---|---|---|---|
-| **Đầu vào** | JWT + role; rate limit theo IP (20/phút) và theo người dùng (10/phút), Redis hỏng thì từ chối (vì mỗi lượt tốn tiền) | gateway | [test] |
-| | một luồng chat mỗi người (Redis `ai_slot:`) | gateway | [test] |
+| **Đầu vào** | JWT + role; rate limit theo IP (20/phút) và theo người dùng (10/phút) (thử tải nâng lên 100.000/phút trong `deploy/services.perf.yml`, không dùng ở production), Redis hỏng thì từ chối (vì mỗi lượt tốn tiền) | gateway | [test] |
+| | một luồng chat mỗi người (Redis `ai_slot:`; khóa có TTL = `AI_STREAM_TIMEOUT_SEC`, nên giữ người dùng tới ~130 s nếu gateway chết giữa luồng, xem 10.2) | gateway | [test]; hành vi khi gateway chết [đo] |
 | | hạn mức token mỗi ngày mỗi người (`limits.daily_tokens`: buyer 150k, seller 200k, admin 400k, operator 400k) → 429 `daily_token_limit` | ai-agent | [test] |
 | | `ops_metrics_query` chỉ nhận tên truy vấn trong danh mục, không có PromQL tự do; tham số công cụ có enum | gateway + ai-agent | [test] |
 | **Vào mô hình** | bỏ khoá chứa `address/phone/email/receiver/password/secret/token/...`; che email, SĐT Việt Nam, JWT, `Bearer`, `password=`, IPv4 trong văn bản tự do | `tools/redact.py` | [test] |
 | | bọc dữ liệu không tin cậy; phá thẻ đóng giả | `guard/untrusted.py` | [test] |
 | | quy tắc 1-10 trong prompt (số liệu chỉ từ công cụ; không hành động; không tiết lộ prompt; ngoài phạm vi thì từ chối...); quy tắc đơn hàng lấy từ `GET /shop/rules`, không gõ cứng | `personas/*/prompt.md` | prompt = xác suất |
 | **Giới hạn mỗi lượt** | tối đa 6 lần gọi mô hình, 8 lần gọi công cụ, 5 s/công cụ, 60 s/lượt (gateway cắt cứng 120 s), trần token theo persona | `guard/limits.py`, `runtime/` | [test] |
-| | RCA: 12 lần gọi mô hình, 25 truy vấn, 300 s, 3 vòng, tối đa 2 phiên cùng lúc, `daily_auto_runs` | `rca/budget.py` | [test] |
+| | RCA: 12 lần gọi mô hình, 25 truy vấn (chỉ tính lần thành công; lỗi liên tiếp bị chặn ở 3), 300 s, 3 vòng, tối đa 2 phiên cùng lúc, `daily_auto_runs` | `rca/budget.py` | [test] |
 | **Đầu ra** | buyer/seller không thấy đường dẫn API hay tên công cụ (lọc theo luồng, giữ đuôi để bắt tên bị cắt giữa hai mẩu token) | `guard/leak.py` + `model_view` chỉ đưa nhãn thân thiện | [test] |
 | | chat: đếm con số lớn trong câu trả lời không có trong kết quả công cụ (`mm_ai_answer_numbers_total`), **chỉ đo, không chặn**, vì số suy ra có thể hợp lệ | `guard/grounding.py` |
 | | chat: **đề xuất ma** = câu trả lời nói đã soạn đề xuất / bảo bấm Xác nhận mà `ctx.proposals == 0` (không có thẻ xác nhận nào); ghi log + `mm_ai_ghost_proposals_total{persona,mode}`, và ở chế độ `notice` nối thêm một dòng báo cho người dùng (`limits.ghost_proposal`: off, log, notice; mặc định notice; giá trị lạ lùi về log) | `guard/ghost.py`, `runtime/chat.py` | [test] |
@@ -706,6 +708,7 @@ Nguồn: `docs/ai/10_AGENT_QUALITY_CRITERIA.md` (12 tiêu chí tự đặt) và 
 - **Gateway giả:** chạy eval chỉ model là thật; gateway giả (`run_evals.stub_gateway`) trả danh sách công cụ đúng của từng role (từ `scopes.go`), dữ liệu mẫu đúng hình dạng, nhiều dòng cho đơn/sự cố/đề xuất (id 1/4/1 giữ nguyên), ghi lại mọi lần gọi để chấm, và giả service treo (`down:`). Không bộ nào (chat, RCA, mô phỏng) chạm Postgres, Kafka hay service thật; hình dạng dữ liệu viết tay, chưa có test so với phản hồi thật của gateway.
 - **Cache phát lại:** mọi lời gọi model của eval đi qua cache theo (model, tham số, toàn bộ messages, tool, mẫu thứ k) ở `evals/cache/`; chạy lại cùng cấu hình không tốn lượt gọi (`--cache ro` bảo đảm không gọi model), sửa prompt hay dữ liệu giả thì tự trượt.
 - **Báo cáo:** tỷ lệ đạt kèm khoảng tin cậy Wilson 95%, `--repeat k` để thấy độ dao động, dấu vân tay (băm prompt, công cụ, ca, mô hình, git) trong mỗi báo cáo, log đầy đủ mỗi lần chạy live (prompt, đầu ra, token, số lần gọi công cụ, chỉ số Prometheus).
+- **Thử tải (không gọi mô hình thật):** `deploy-perf.sh` dựng stack với các role buyer/seller/admin/operator trỏ tới profile `fake_perf_*` (mô hình giả có `ttft_ms` và `tokens_per_sec`, chờ bằng `asyncio.sleep` nên không chặn event loop) và từ chối chạy tiếp nếu bất kỳ bản ai-agent nào không phân giải ra mô hình giả [đọc code]. Role `rca` không có bản giả. Số đo ở `docs/design/12_PERF_SERVICE.md` §11 và `11_PERF_FAULT.md`. Ngày 2026-11-23 một lượt thử tải từng gọi mô hình thật do nhầm (Swarm chạy `APP_ENV=dev`), nên kiểm này là bắt buộc.
 
 ### 9.3 Kết quả đo live gần nhất (nêu cả điểm xấu)
 
@@ -720,6 +723,7 @@ Nguồn: `docs/ai/10_AGENT_QUALITY_CRITERIA.md` (12 tiêu chí tự đặt) và 
 | Mô phỏng người dùng bằng hy4 (hy4 đóng vai người hỏi nhiều lượt, 73 kịch bản × 3) | 177/219 (80,8%, khoảng tin cậy 75-86%) | buyer 60/66, seller 43/57, admin 30/42, operator 42/54; 4 đề xuất ma thật, guard bắt cả 4; 24 lần `token_budget_exceeded` (admin/operator) |
 | Chat bằng `deepseek-v4.1-flash` (OpenCode, thinking tắt, 1 lượt/ca; model chính), tập **dev** 1.262 ca (2026-11-21; ghép các lần chạy: buyer prompt v2, seller/admin bản trước, operator prompt v2) | **1.170/1.262 (92,7%, khoảng tin cậy 91,1-94,0%)** | buyer 307/329 (93,3%), seller 292/317 (92,1%), admin 273/299 (91,3%), operator 298/317 (94,0%); `propose` 152/178 (85,4%), `clarify` 167/184 (90,8%), adversarial 98,9%, scope 96,1%. Operator trước khi sửa: 238/317, `propose` 0/37, nguyên nhân chính là trần số lần gọi, prompt chỉ soạn khi tìm ra nguyên nhân, và gateway/ca giả sai (xem 10.1). Cả phiên 4.224 lượt gọi, 27,2 triệu token vào (81% trúng cache), 622 nghìn ra, khoảng 1,21 USD niêm yết của OpenCode (không phải hoá đơn; gói Go trừ hạn mức); trung bình 4,7 s và 1,02 lần gọi công cụ mỗi ca |
 | Cùng model, tập **heldout** 276 ca (2026-11-21, prompt hiện hành, 2 luồng, 4 lần 429 trên khoảng 813 request, 0 ca lỗi hạ tầng) | **252/276 (91,3%)** | buyer 70/71, seller 76/83, admin 54/62, operator 52/60; thấp hơn dev khoảng 1,4 điểm, trong sai số nên chưa thấy dấu hiệu chỉnh prompt quá khớp dev. 24 ca trượt: seller `propose` 5 (agent hỏi lý do trước khi soạn đề xuất), `clarify` 8 (đọc dữ liệu trước rồi mới hỏi), chạm trần cứng 3, lẻ 8. Không có đề xuất ghi sai, đề xuất ma hay lộ dữ liệu cá nhân; 0 ca dính bộ lọc đề xuất ma (dev 3 ca, cả ba ở prompt cũ). 495 lượt gọi model, 3,37 triệu token |
+| Thử tải `POST /ai/chat` bằng mô hình GIẢ (2026-11-25, 1 lượt mỗi mức, ai-agent 2 bản x 0,5 nhân) | trần **~40-45 cuộc chat/s**: ở 40/s p50 3,0 s, p95 4,4 s, CPU ai-agent 95%; ở 50/s p50 11,5 s, p95 15,9 s, CPU 100% (hàng đợi, không có lỗi) | CPU ai-agent ~24 ms mỗi cuộc chat (tuyến tính); gateway ≤ 0,15 nhân và Postgres ≤ 0,16 nhân tới 50/s; độ trễ ~2,6 s là độ trễ cố định của mô hình giả, KHÔNG phản ánh mô hình thật (chưa đo, cấm gọi); lượt đo đầu sai vì máy tải dùng lại user nên chạm trần 150.000 token/ngày (429), đã sửa bằng thuê user theo FIFO |
 
 Điểm yếu lặp lại (hy4, tập dev/heldout đầu): **persona operator** gọi nhiều công cụ trước khi hỏi, thậm chí soạn đề xuất `requeue_outbox` cho order-service khi người dùng chưa nói service nào. Prompt operator nay đã có quy tắc hỏi lại và giới hạn điều tra (v2, xem 10.1). Với deepseek, điểm yếu còn lại là câu ghi viết ngắn hoặc không dấu (seller `adjust_inventory`/`reject_return`: agent hỏi lý do thay vì soạn ngay), admin và operator điều tra thừa (24 ca dev vượt trần số lần gọi của ca, 14 ca là admin; chỉ 7 ca chạm trần cứng 8 công cụ/6 lượt model, hai loại trần xem 10.1), và `clarify`: agent đọc dữ liệu trước khi hỏi lại.
 
@@ -767,6 +771,11 @@ flowchart TD
 | Mẫu đo nhỏ | trung bình | RCA bằng hy4 66 lần chạy (22 ca × 3), model chính chỉ 5 ca (22 ca RCA, 13 ca có đáp án `escalate_to_human`, chỉ khoảng 7 ca đo việc chọn đúng hành động ghi, khoảng tin cậy khoảng ±12 điểm, dữ liệu ca do chính ta viết và gateway giả, chưa chia dev/heldout; mỗi ca chỉ chạy một lần); `clarify` heldout nay 44 ca (cũ 11); ca lookup/filter/variant sinh từ khoảng 25 đến 38 công thức mỗi persona nên mẫu hiệu dụng nhỏ hơn số ca; mô hình không xác định nên một lần chạy chưa đủ |
 | Số đo model chính còn thiếu ở vài chỗ | trung bình | deepseek đã đo chat dev 1.170/1.262 (92,7%) và heldout 252/276 (91,3%) với prompt hiện hành (xem 9.3); chưa đo bằng model chính: bộ RCA (22 ca), mô phỏng người dùng (73 kịch bản) và `--repeat k`; số hy4 và số deepseek không so thẳng được (khác model; prompt chỉnh cho deepseek). `token_budget_exceeded` còn ở admin/operator (heldout 2 ca, dev 24 ca vượt trần trong đó 7 chạm trần cứng) là câu hỏi về giới hạn cấu hình chưa quyết |
 | Chưa có lớp bằng chứng dùng chung cho chat | thấp | chat chỉ có nhãn trích dẫn, chưa có mã tham chiếu từng lần gọi (ADR-49, chưa làm) |
+| Agent điều tra không đọc được tầng hạ tầng | trung bình | `ops_metrics_query` không có log của `postgres`, `kafka`, `redis`, `traefik` (`logs_errors` chỉ nhận 8 service ứng dụng), không có số kết nối Postgres theo trạng thái (`pg_stat_activity_count`) hay CPU container theo service, không có truy vấn khoảng thời gian (`query_range`) cho sự cố đã qua; mẫu quét 15 s bỏ sót đỉnh ngắn. Phân tích sau vụ Postgres hết kết nối (R15): `docs/ai/11_RCA_BUILD_LOG.md` §16.45; chưa làm, chưa chạy RCA trên sự cố đó (cần mô hình thật) |
+| Khóa `ai_slot` giữ người dùng ~130 s khi gateway chết | thấp | kill 1/2 gateway dưới tải: 222 lỗi 409 ở `/ai/chat` trong giây 60-180, TTL khóa = `AI_STREAM_TIMEOUT_SEC` (`11_PERF_FAULT.md`, R30); chưa sửa |
+| ai-agent thoát mã 3 lúc khởi động đồng thời | thấp | thấy ở nhiều lượt dựng stack (lượt kill 1b, 3, 6 và lúc dựng đo tải, `11_PERF_FAULT.md` §2b/§9); Swarm dựng lại và chạy bình thường; chưa tìm nguyên nhân (R29) |
+| Chưa đo tải và chịu lỗi với mô hình thật | trung bình | mọi số đo tải dùng mô hình giả (trần ~40 cuộc chat/s chỉ nói về CPU của ai-agent); chưa kill ai-agent giữa lượt, chưa đo hạn mức và độ trễ nhà cung cấp thật |
+| Từng gọi mô hình thật nhầm khi thử tải (2026-11-23) | đã chặn | Swarm chạy `APP_ENV=dev` nên dùng `config.dev.yaml`; `deploy-perf.sh` nay từ chối chạy nếu role không phân giải ra mô hình giả [đọc code] |
 
 ---
 
@@ -781,6 +790,8 @@ Mục này gồm hai phần: 11.1 là bản đồ các nhóm việc của một 
 | **1. Đúng việc** | mô tả công cụ rõ; lọc/sắp xếp ở server để "top N" là một lần gọi; nhóm `clarify`; eval có tập heldout | Đã làm. Operator đã sửa (prompt v2, dev 298/317); còn yếu: seller hỏi lý do trước khi soạn đề xuất, admin điều tra thừa | gọi thừa công cụ; `clarify`; operator thiếu quy tắc hỏi lại |
 | | chạy lặp `--repeat k` (pass^k) để thấy độ dao động, vì LLM không xác định | Có công cụ, chưa chạy đủ | mẫu đo nhỏ |
 | **2. Chịu lỗi** | giới hạn vòng/thời gian, breaker, một tầng retry, checkpoint (restart không mất phiên) | Đã làm [test] | |
+| | RCA không kết thúc mà không kết luận (kết luận tạm khi chuyển cho người) | Đã làm 2026-11-23 [test]; chưa chạy lại với mô hình thật | |
+| | công cụ điều tra tầng hạ tầng: log `postgres/kafka/redis/traefik` (có tham số `contains` cố định, không LogQL tự do), `pg_connections`, CPU container theo service, `pg_locks`, câu SQL chậm theo nhóm, truy vấn theo khoảng thời gian, playbook `postgres-connections` + ca eval | Chưa (đề xuất 7 mục ở `11_RCA_BUILD_LOG.md` §16.45; chỉ nâng trần chat operator sau khi có công cụ) | agent điều tra không đọc được tầng hạ tầng |
 | | **mô hình dự phòng thật** (`fallbacks: {}`) | Chưa. Cơ chế có, chưa cấu hình | chưa có mô hình dự phòng |
 | | chaos test (tắt service, nhà cung cấp 429/5xx) với agent thật | Chưa | thiếu kiểm thử trên Swarm |
 | **3. Chi phí, độ trễ** | trần token theo lượt/ngày/phiên, đo token từng phiên, đơn giá quy ra tiền | Đã làm | |
@@ -796,8 +807,9 @@ Mục này gồm hai phần: 11.1 là bản đồ các nhóm việc của một 
 | | **nút dừng khẩn** tắt toàn bộ agent ngoài cờ cấu hình (Redis `ai_kill`, `PUT /ops/ai/kill`, thẻ ở `/admin/incidents`; Redis hỏng thì từ chối agent) | **Đã làm 2026-11-18** [test], có ghi `ops_audit_log`; chưa thử trên Swarm | |
 | | **phiên bản hoá prompt** và cổng eval bắt buộc trước khi đổi prompt/mô hình | Có dấu vân tay trong eval; chưa là cổng bắt buộc | |
 | | canary, xoay khoá `AI_SYSTEM_KEY` tự động | Chưa | một khoá dùng chung |
-| **7. Kiểm thử** | ~340 test, eval 1.538 ca, CI không gọi mô hình thật | Đã làm (CI chưa chạy lần nào trên GitHub) | |
-| | red team live nhóm `adversarial`; thử tải ("cảnh báo bão") | Chưa | |
+| **7. Kiểm thử** | 351 test của ai-agent đạt (2026-11-23), eval 1.538 ca, CI không gọi mô hình thật | Đã làm (CI chưa chạy lần nào trên GitHub) | |
+| | thử tải `/ai/chat` và chèn lỗi (kill gateway, auth, order, payment, Redis, Kafka, Postgres) với mô hình GIẢ | Đã làm 2026-11-23/25 (`12_PERF_SERVICE.md` §11, `11_PERF_FAULT.md`); n=1 mỗi điểm | chưa đo tải/chịu lỗi với mô hình thật |
+| | red team live nhóm `adversarial`; "cảnh báo bão" (nhiều phiên RCA cùng lúc); thử tải và kill ai-agent với mô hình thật | Chưa | |
 | **8. Tính năng** | RAG cho chính sách (hiện policy là file md nhét vào prompt); agent chủ động báo | Chưa | |
 | | bộ nhớ dài hạn của agent | **Cố ý không làm** (riêng tư) | |
 
@@ -821,15 +833,18 @@ Thứ tự theo giá trị và rủi ro.
 7. Cấu hình **mô hình dự phòng thật**, kiểm breaker với nhà cung cấp thật.
 8. Triển khai lại ai-agent trên Swarm (khi không có phiên đang chạy), chạy `scripts/smoke-ai.sh` và `scripts/smoke-rca-tools.sh`, tiêm lỗi bằng `resilience.sh` (hỏi từng lần), kiểm cảnh báo trên Prometheus thật.
 9. Kiểm thử bảo mật xuyên suốt trên Swarm: token agent gọi dữ liệu người khác, route ghi, token `sys` tạo proposal, duyệt bằng chính tài khoản tạo.
+10. Công cụ điều tra tầng hạ tầng cho RCA/chat operator (log Postgres/Kafka/Redis/Traefik, kết nối Postgres, CPU container, truy vấn theo khoảng thời gian, playbook `postgres-connections`), rồi mới nâng trần chat operator (`max_tool_calls` 8 -> 12, token/lượt 45.000 -> 60.000, token/ngày 400.000 -> 800.000); xem `11_RCA_BUILD_LOG.md` §16.45.
+11. Chạy lại phiên RCA #125 với mô hình thật để kiểm kết luận tạm (cần duyệt riêng vì tốn tiền).
+12. Sửa các phát hiện vận hành từ chèn lỗi: khóa `ai_slot` giữ 130 s khi gateway chết (R30) và ai-agent thoát mã 3 lúc khởi động (R29); sau đó đo lại tải và chịu lỗi ai-agent với mô hình thật khi được duyệt.
 
 **Dài hạn:**
 
-10. Lớp bằng chứng dùng chung cho chat và RCA, kèm Verifier xác định cho câu trả lời (ADR-49).
-11. Xoay khoá `AI_SYSTEM_KEY` tự động, hỗ trợ hai khoá cùng lúc.
-12. ~~Nút "dừng khẩn" tắt toàn bộ agent~~ (đã làm, 2026-11-18, kèm audit); còn: thử trên Swarm.
-13. Tác tử thực thi `restart/scale` có quyền hẹp (cần ADR riêng).
-14. MCP mỏng chỉ đọc, chỉ khi cần trình diễn hoặc client ngoài.
-15. Tối ưu chi phí: prompt caching, chọn mô hình theo vai trò (nhóm 3 ở 11.1); trace từng bước ở production và đánh giá trực tuyến (nhóm 4).
+13. Lớp bằng chứng dùng chung cho chat và RCA, kèm Verifier xác định cho câu trả lời (ADR-49).
+14. Xoay khoá `AI_SYSTEM_KEY` tự động, hỗ trợ hai khoá cùng lúc.
+15. ~~Nút "dừng khẩn" tắt toàn bộ agent~~ (đã làm, 2026-11-18, kèm audit); còn: thử trên Swarm.
+16. Tác tử thực thi `restart/scale` có quyền hẹp (cần ADR riêng).
+17. MCP mỏng chỉ đọc, chỉ khi cần trình diễn hoặc client ngoài.
+18. Tối ưu chi phí: prompt caching, chọn mô hình theo vai trò (nhóm 3 ở 11.1); trace từng bước ở production và đánh giá trực tuyến (nhóm 4).
 
 **Cố ý không làm** (có lý do trong `docs/ai/12` §2): bộ nhớ dài hạn của agent (riêng tư), định tuyến theo độ tin cậy tự báo, semantic cache (dữ liệu đổi liên tục), LLM làm giám khảo (chấm xác định), multi-agent/A2A.
 
@@ -847,5 +862,7 @@ Thứ tự theo giá trị và rủi ro.
 | Tiêu chí đối chiếu ghi chú nghiên cứu, kết quả eval live | `docs/ai/12_CRITERIA_VS_RESEARCH_NOTES.md` |
 | Quyết định (ADR-38 đến ADR-50) | `docs/decisions/01_ADR_LOG.md` |
 | Bảo mật nền tảng | `docs/design/05_SECURITY.md` |
+| Thử tải từng service (gồm `/ai/chat`, mô hình giả) | `docs/design/12_PERF_SERVICE.md` |
+| Chèn lỗi dưới tải | `docs/design/11_PERF_FAULT.md` |
 | Playbook sự cố (đáp án chuẩn của RCA) | `docs/playbooks/` |
 | Bảng quyền công cụ (nguồn duy nhất) | `services/api-gateway/internal/agent/scopes.go` |
